@@ -1,6 +1,31 @@
-"""Utility functions to check that the key and indices send to __getitem__ are valid."""
+"""Utility functions to check that the key and indices send to __getitem__ are valid,
+and to read ScanImage header values."""
+
+import re
 
 import numpy as np
+
+
+def header_bool(header, field):
+    """Value of a boolean ScanImage header field.
+
+    ScanImage writes MATLAB logicals as true/false or as 1/0, depending on the version
+    and on how the property was set, so both forms are accepted.
+
+    Args:
+        header: A string. ScanImage header (TIFF software and description tags).
+        field: A string. Field name without the SI. prefix, e.g. 'hRoiManager.mroiEnable'.
+
+    Returns:
+        True or False, or None if the field is missing or not a boolean.
+    """
+    match = re.search(re.escape(field) + r" = (?P<value>\S*)", header)
+    value = match.group("value").lower() if match else None
+    if value in ("1", "true"):
+        return True
+    if value in ("0", "false"):
+        return False
+    return None
 
 
 def fill_key(key, num_dimensions):

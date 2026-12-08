@@ -15,7 +15,7 @@ from os import path
 import numpy as np
 from tifffile import TiffFile
 
-from . import scans
+from . import scans, utils
 from .exceptions import PathnameError, ScanImageVersionError
 
 _scans = {
@@ -157,9 +157,7 @@ def is_scan_multiROI(info):
     Returns:
         A bool. Whether scan is multiroi or not.
     """
-    match = re.search(r"hRoiManager\.mroiEnable = (?P<is_multiROI>.)", info)
-    is_multiROI = (match.group("is_multiROI") == "1") if match else None
-    return is_multiROI
+    return utils.header_bool(info, "hRoiManager.mroiEnable")
 
 
 def uses_post2023_header(info):
