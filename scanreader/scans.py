@@ -95,16 +95,13 @@ class BaseScan():
     def is_slow_stack(self):
         """ True if fastZ is disabled. All frames for one slice are recorded first before
         moving to the next slice."""
-        match = re.search(r'hFastZ\.enable = (?P<is_slow>.*)', self.header)
-        is_slow_stack = (match.group('is_slow') in ['false', '0']) if match else None
-        return is_slow_stack
+        uses_fastZ = utils.header_bool(self.header, 'hFastZ.enable')
+        return None if uses_fastZ is None else not uses_fastZ
 
     @property
     def is_multiROI(self):
         """Only True if mroiEnable exists (2016b and up) and is set to True."""
-        match = re.search(r'hRoiManager\.mroiEnable = (?P<is_multiROI>.)', self.header)
-        is_multiROI = (match.group('is_multiROI') == '1') if match else False
-        return is_multiROI
+        return utils.header_bool(self.header, 'hRoiManager.mroiEnable') is True
 
     @property
     def num_channels(self):
@@ -164,9 +161,7 @@ class BaseScan():
 
     @property
     def is_bidirectional(self):
-        match = re.search(r'hScan2D\.bidirectional = (?P<is_bidirectional>.*)', self.header)
-        is_bidirectional = (match.group('is_bidirectional') == 'true') if match else False
-        return is_bidirectional
+        return utils.header_bool(self.header, 'hScan2D.bidirectional') is True
 
     @property
     def scanner_frequency(self):
@@ -499,9 +494,7 @@ class BaseScan5(BaseScan):
 
     @property
     def is_slow_stack_with_fastZ(self):
-        match = re.search(r'hMotors\.motorSecondMotorZEnable = (?P<uses_fastZ>.*)',
-                          self.header)
-        uses_fastZ = (match.group('uses_fastZ') in ['true', '1']) if match else None
+        uses_fastZ = utils.header_bool(self.header, 'hMotors.motorSecondMotorZEnable')
         return self.is_slow_stack and uses_fastZ
 
     @property
@@ -609,10 +602,7 @@ class NewerScan():
     """ Shared features among all newer scans. """
     @property
     def is_slow_stack_with_fastZ(self):
-        match = re.search(r'hStackManager\.slowStackWithFastZ = (?P<slow_with_fastZ>.*)',
-                          self.header)
-        slow_with_fastZ = (match.group('slow_with_fastZ') in ['true', '1']) if match else None
-        return slow_with_fastZ
+        return utils.header_bool(self.header, 'hStackManager.slowStackWithFastZ')
 
 
 class NewerScanPost2023():

@@ -13,7 +13,7 @@ from os import path
 import numpy as np
 import re
 from .exceptions import ScanImageVersionError, PathnameError
-from . import scans
+from . import scans, utils
 
 _scans = {'5.1': scans.Scan5Point1, '5.2': scans.Scan5Point2, '5.3': scans.Scan5Point3,
           '5.4': scans.Scan5Point4, '5.5': scans.Scan5Point5, 
@@ -122,6 +122,4 @@ def is_scan_multiROI(info):
     Returns:
         A bool. Whether scan is multiroi or not.
     """
-    match = re.search(r'hRoiManager\.mroiEnable = (?P<is_multiROI>.)', info)
-    is_multiROI = (match.group('is_multiROI') == '1') if match else None
-    return is_multiROI
+    return utils.header_bool(info, 'hRoiManager.mroiEnable')
