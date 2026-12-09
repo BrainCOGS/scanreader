@@ -17,7 +17,7 @@ import numpy as np
 import tifffile
 
 import scanreader
-from scanreader import core, scans
+from scanreader import core, scans, utils
 from scanreader.exceptions import ScanImageVersionError
 
 NUM_FRAMES = 3
@@ -34,6 +34,7 @@ def make_header(
     slow_stack=False,
     num_volumes="50",
     position="[1 2 3]",
+    bools=None,
 ):
     """ScanImage header (TIFF Software tag) with the fields scanreader reads.
 
@@ -41,16 +42,25 @@ def make_header(
         layout: 'legacy' (hFastZ.numVolumes, hMotors.motorPosition) or 'post2023'
             (hStackManager.numVolumes, hMotors.samplePosition), or 'none' for neither.
         position: Value of motorPosition/samplePosition; None leaves it out.
+        bools: How booleans are written: 'logical' (true/false), 'numeric' (1/0), or
+            None for the mix ScanImage commonly writes (mroiEnable as 1/0, the rest
+            as true/false).
     """
+
+    def logical(value, numeric_by_default=False):
+        if bools == "numeric" or (bools is None and numeric_by_default):
+            return "1" if value else "0"
+        return "true" if value else "false"
+
     lines = [
         f"SI.VERSION_MAJOR = {version}",
         "SI.VERSION_MINOR = 1",
         "SI.hChannels.channelSave = 1",
-        "SI.hFastZ.enable = {}".format("false" if slow_stack else "true"),
-        f"SI.hRoiManager.mroiEnable = {1 if multiroi else 0}",
+        f"SI.hFastZ.enable = {logical(not slow_stack)}",
+        f"SI.hRoiManager.mroiEnable = {logical(multiroi, numeric_by_default=True)}",
         "SI.hStackManager.zs = {}".format("0" if multiroi else "[10 50]"),
         f"SI.hStackManager.framesPerSlice = {NUM_FRAMES if slow_stack else 1}",
-        "SI.hScan2D.bidirectional = true",
+        f"SI.hScan2D.bidirectional = {logical(True)}",
         "SI.hScan2D.scannerFrequency = 7935.9",
         "SI.hScan2D.scannerType = 'RG'",
         "SI.hScan2D.fillFractionSpatial = 0.9",
@@ -69,7 +79,7 @@ def make_header(
     if layout == "legacy":
         lines += [
             f"SI.hFastZ.numVolumes = {num_volumes}",
-            "SI.hStackManager.slowStackWithFastZ = false",
+            f"SI.hStackManager.slowStackWithFastZ = {logical(False)}",
         ]
         if position is not None:
             lines.append(f"SI.hMotors.motorPosition = {position}")
@@ -131,7 +141,9 @@ def write_scan(filename, header, multiroi=False):
     )
 
 
-class HeaderLayoutTest(unittest.TestCase):
+class SyntheticScanTestCase(unittest.TestCase):
+    """Writes synthetic scans to a temporary folder and reads them back."""
+
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp_dir)
@@ -145,6 +157,8 @@ class HeaderLayoutTest(unittest.TestCase):
         self.addCleanup(delattr, scan, "tiff_files")  # closes the open TiffFiles
         return scan
 
+
+class HeaderLayoutTest(SyntheticScanTestCase):
     def test_uses_post2023_header(self):
         self.assertTrue(core.uses_post2023_header(make_header("2022", "post2023")))
         self.assertTrue(
@@ -233,6 +247,97 @@ class HeaderLayoutTest(unittest.TestCase):
     def test_unknown_version_still_rejected(self):
         with self.assertRaises(ScanImageVersionError):
             self.read(make_header("2099", "post2023"))
+
+
+class HeaderBooleanTest(SyntheticScanTestCase):
+    """ScanImage writes MATLAB logicals as true/false or as 1/0, depending on the
+    version and on how the property was set (both forms are in our 2022.1 data:
+    mroiEnable = true and mroiEnable = 1). Every boolean field must accept both.
+
+    Regression: a 2022.1 multiROI scan with mroiEnable = true was read as a single
+    ROI scan, and image_height_in_microns then failed on the empty imagingFovUm.
+    """
+
+    def test_header_bool(self):
+        for value, expected in [
+            ("1", True),
+            ("true", True),
+            ("0", False),
+            ("false", False),
+            ("true  ", True),
+            ("[]", None),
+        ]:
+            with self.subTest(value=value):
+                header = (
+                    f"SI.hRoiManager.mroiEnable = {value}\nSI.objectiveResolution = 15"
+                )
+                self.assertIs(
+                    utils.header_bool(header, "hRoiManager.mroiEnable"), expected
+                )
+        self.assertIsNone(
+            utils.header_bool("SI.objectiveResolution = 15", "hRoiManager.mroiEnable")
+        )
+        self.assertIsNone(utils.header_bool("", "hRoiManager.mroiEnable"))
+
+    def test_multiroi_logical_true(self):
+        for bools in ["logical", "numeric"]:
+            with self.subTest(bools=bools):
+                header = make_header("2022", "post2023", multiroi=True, bools=bools)
+                self.assertIs(core.is_scan_multiROI(header), True)
+                scan = self.read(header, multiroi=True)
+                self.assertIsInstance(scan, scans.ScanMultiROIPost2023)
+                self.assertIs(scan.is_multiROI, True)
+                self.assertEqual(scan.num_rois, 2)
+                self.assertEqual(scan.field_heights, [ROI_HEIGHT, ROI_HEIGHT])
+
+    def test_multiroi_legacy_layout_logical_true(self):
+        roi_infos = make_roi_groups()["RoiGroups"]["imagingRoiGroup"]["rois"]
+        with unittest.mock.patch.object(
+            scans.ScanMultiROI, "_read_roi_infos", return_value=roi_infos
+        ):
+            scan = self.read(
+                make_header("2021", "legacy", multiroi=True, bools="logical"),
+                multiroi=True,
+            )
+        self.assertIs(type(scan), scans.ScanMultiROI)
+
+    def test_single_roi(self):
+        for bools in ["logical", "numeric"]:
+            with self.subTest(bools=bools):
+                header = make_header("2022", "post2023", bools=bools)
+                self.assertIs(core.is_scan_multiROI(header), False)
+                scan = self.read(header)
+                self.assertIs(type(scan), scans.Scan2023)
+                self.assertIs(scan.is_multiROI, False)
+                self.assertIs(scan.is_bidirectional, True)
+                self.assertIs(scan.is_slow_stack, False)
+
+    def test_slow_stack(self):
+        for bools in ["logical", "numeric"]:
+            for layout in ["legacy", "post2023"]:
+                with self.subTest(bools=bools, layout=layout):
+                    scan = self.read(
+                        make_header("2022", layout, slow_stack=True, bools=bools)
+                    )
+                    self.assertIs(scan.is_slow_stack, True)
+                    self.assertEqual(scan.num_requested_frames, NUM_FRAMES)
+
+    def test_legacy_slow_stack_with_fast_z(self):
+        for bools in ["logical", "numeric"]:
+            with self.subTest(bools=bools):
+                scan = self.read(make_header("2021", "legacy", bools=bools))
+                self.assertIs(scan.is_slow_stack_with_fastZ, False)
+
+    def test_missing_fields(self):
+        self.assertIsNone(core.is_scan_multiROI("SI.VERSION_MAJOR = 2022"))
+        header = "\n".join(
+            line
+            for line in make_header("2022", "legacy").splitlines()
+            if "bidirectional" not in line and "mroiEnable" not in line
+        )
+        scan = self.read(header)
+        self.assertIs(scan.is_multiROI, False)
+        self.assertIs(scan.is_bidirectional, False)
 
 
 if __name__ == "__main__":
